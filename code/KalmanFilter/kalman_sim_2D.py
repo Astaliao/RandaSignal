@@ -87,8 +87,8 @@ def kalman_filter_polar(R_meas, theta_meas_deg, **kwargs):
     R_meas = np.asarray(R_meas, dtype=float)
     theta = np.deg2rad(np.asarray(theta_meas_deg, dtype=float))
 
-    x_meas = R_meas * np.sin(theta)     # x = R * sin(θ)
-    y_meas = R_meas * np.cos(theta)     # y = R * cos(θ)
+    x_meas = R_meas * np.cos(theta)     # x = R * cos(θ)
+    y_meas = R_meas * np.sin(theta)     # y = R * sin(θ)
 
     # 调用核心滤波
     return kalman_filter_cartesian(x_meas, y_meas, **kwargs)
@@ -126,7 +126,7 @@ class KalmanFilter2D:
 
         # ---- 内部状态（先不初始化，等第一帧测量）----
         self.x = None    # 状态 [x, y, vx, vy]
-        self.P = None    # 协方差 4×2
+        self.P = None    # 协方差 4×4
         self.initialized = False
         self.init_vx, self.init_vy = init_vx, init_vy
         self.P_pos, self.P_vel = P_pos, P_vel
@@ -158,8 +158,7 @@ class KalmanFilter2D:
             x_meas = R * math.cos(theta)
             y_meas = R * math.sin(theta)
             self.x = np.array([x_meas, y_meas, self.init_vx, self.init_vy])
-            self.P = np.diag([100.0, 100.0, 20.0, 20.0])
-            #self.P = np.diag([self.P_pos, self.P_vel, self.P_vel, self.P_vel])
+            self.P = np.diag([self.P_pos, self.P_pos, self.P_vel, self.P_vel])
             self.initialized = True
         else:
             # 3. 预测
@@ -169,15 +168,21 @@ class KalmanFilter2D:
             H = self.H_jacobian(x_pred)
             z_pred = self.h(x_pred)
             y = z - z_pred
-            # 【关键修复：角度残差环绕修正】
+            # 角度残差环绕修正：[0, 2π)，归一化到[-π, π]范围
             y[1] = (y[1] + np.pi) % (2 * np.pi) - np.pi
             # 4. 更新    
             S = H @ P_pred @ H.T + self.R
-            K = P_pred @ H.T @ np.linalg.inv(S)
-            self.x = x_pred + K @ y
-            self.P = (self.I - K @ H) @ P_pred
+            K = np.linalg.solve(S, H @ P_pred).T   # 等价于 P*H^T * S^-1
+            x_est = x_pred + K @ y
+
+            A = self.I - K @ H
+            p_est = A @ P_pred @ A.T + K @ self.R @ K.T
+            p_est = (p_est + p_est.T) * 0.5
+
+            self.x = x_est
+            self.P = p_est
         
-        return self.x.copy()    # 返回 [x, y, vx, vy]
+        return  self.x.copy()  # 返回 [x, y, vx, vy]
 
 # ============ 【圆周运动仿真】航迹是圆！ ============
 def simulate_circle(N = 300, dt = 2.5, radius=1000, omega=0.02,
@@ -196,8 +201,8 @@ def simulate_circle(N = 300, dt = 2.5, radius=1000, omega=0.02,
     R_meas = R_true + np.random.normal(0, R_std, N)
     theta_meas = theta_true + np.random.normal(0, np.deg2rad(theta_std_deg), N)
 
-    x_meas = R_meas * np.sin(theta_meas)
-    y_meas = R_meas * np.cos(theta_meas)
+    x_meas = R_meas * np.cos(theta_meas)
+    y_meas = R_meas * np.sin(theta_meas)
 
     return {
         "t": t,
@@ -256,8 +261,8 @@ def simulate_target(N = 60, dt = 1.0,
 # ============ 4、主函数 ============
 def main():
     # 1. 造真值 + 测量值
-    data = simulate_target(N=300,seed=42)
-    data = simulate_circle(N=300, dt=2.5, radius=1000, omega=0.02, seed=42)
+    data = simulate_target(N=300, dt=2.5, seed=42,R_std=6.326, theta_std_deg=0.996)
+    #data = simulate_circle(N=300, dt=2.5, radius=1000, omega=0.02, seed=42)
     N = len(data["R_meas"])
     # 2a. 极坐标入口
     # x_est, P = kalman_filter_polar(data["R_meas"], data["theta_meas_deg"], dt=2.5, R_std=5.0)
@@ -266,7 +271,7 @@ def main():
     # x_est, P = kalman_filter_cartesian(data["x_meas"], data["y_meas"], dt=1.0, R_std=5.0)
 
     # 2c. 创建流式滤波器
-    kf = KalmanFilter2D(dt=2.5, R_std=5.0, theta_std_deg=1.0, theta_w=0.8)
+    kf = KalmanFilter2D(dt=2.5, R_std=6.326, theta_std_deg=0.996, theta_w=0.158)
 
     # 3. 逐步送入测量，模拟雷达实时数据
     est = []
@@ -279,8 +284,8 @@ def main():
 
     est_x = x_est[:, 0]
     est_y = x_est[:, 1]
-    #est_vx = x_est[:, 2]
-    #est_vy = x_est[:, 3]
+    est_vx = x_est[:, 2]
+    est_vy = x_est[:, 3]
 
     err_meas_x = data["x_meas"] - data["true_x"]
     err_est_x = est_x - data["true_x"]
@@ -292,10 +297,12 @@ def main():
     print(f"EKF估计 RMS(x) = {np.sqrt(np.mean(err_est_x**2)):.3f} m")
     print(f"测量 RMS(y) = {np.sqrt(np.mean(err_meas_y**2)):.3f} m")
     print(f"EKF估计 RMS(y) = {np.sqrt(np.mean(err_est_y**2)):.3f} m")
+    print(f"速度收敛 vx = {est_vx[-1]:.3f} m/s (真值10 m/s)")
+    print(f"速度收敛 vy = {est_vy[-1]:.3f} m/s (真值-5 m/s)")
 
     plt.figure(figsize=(15, 8))
-    # 左图：x-y平面圆周航迹
-    plt.subplot(1, 2, 1)
+    # 左上图：x-y平面圆周航迹
+    plt.subplot(2, 2, 1)
     plt.plot(data['true_x'], data['true_y'], 'g-', lw=2, label='真值(圆周)')
     plt.plot(data['x_meas'], data['y_meas'], 'r.', ms=3, label='测量')
     plt.plot(est_x, est_y, 'b-', lw=1.5, label='滤波估计')
@@ -303,14 +310,31 @@ def main():
     plt.title('圆周目标 EKF跟踪')
     plt.legend(); plt.grid(True); plt.axis('equal')
 
-    # 右图：横轴=x，纵轴=y
-    plt.subplot(1, 2, 2)
-    plt.plot(data['true_x'], data['true_y'], 'g-', lw=2, label='真值 y')
-    plt.plot(data['x_meas'], data['y_meas'], 'r.', ms=3, label='测量 y')
-    plt.plot(est_x, est_y, 'b-', lw=1.5, label='估计 y')
-    plt.xlabel('x (m)'); plt.ylabel('y 方向距离 (m)')
-    plt.title('y随x变化曲线')
+    # 右上图：x方向误差
+    plt.subplot(2, 2, 2)
+    plt.plot(data['t'],err_meas_x, 'r.', ms=3, label= '测量误差(x)')
+    plt.plot(data['t'],err_est_x, 'b-', lw=1.5, label= '滤波估计误差(x)')
+    plt.xlabel('时间 (s)'); plt.ylabel('误差 (m)')
+    plt.title('x方向误差')
     plt.legend(); plt.grid(True)
+
+    # 左下图：y方向误差
+    plt.subplot(2, 2, 3)
+    plt.plot(data['t'],err_meas_y, 'r.', ms=3, label= '测量误差(y)')
+    plt.plot(data['t'],err_est_y, 'b-', lw=1.5, label= '滤波估计误差(y)')
+    plt.xlabel('时间 (s)'); plt.ylabel('误差 (m)')
+    plt.title('y方向误差')
+    plt.legend(); plt.grid(True)
+
+    # 右下图：速度收敛曲线
+    plt.subplot(2,2,4)
+    plt.plot(data['t'],est_vx, label="est vx")
+    plt.plot(data['t'],est_vy, label="est vy")
+    plt.axhline(y=10,color='r',ls='--',label="vx真值=10")
+    plt.axhline(y=-5,color='g',ls='--',label="vy真值=-5")
+    plt.xlabel("时间s");plt.ylabel("速度 m/s")
+    plt.title("速度收敛曲线")
+    plt.legend();plt.grid(True)
 
     plt.tight_layout()
     plt.show()
