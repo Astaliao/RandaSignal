@@ -1,5 +1,6 @@
 """生成 CA 跟踪滤波方案框图（4 张，存 doc/res/scheme）"""
 import math
+import os
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -9,6 +10,7 @@ plt.rcParams["font.sans-serif"] = ["SimHei", "Microsoft YaHei"]
 plt.rcParams["axes.unicode_minus"] = False
 
 OUT = r"E:\lqy\project\doc\res\scheme"
+os.makedirs(OUT, exist_ok=True)
 INK, EDGE = "#16324f", "#2c4a6e"
 FILL, FILL2 = "#eef3fa", "#fdf3e7"
 
@@ -202,4 +204,43 @@ ref_flow(f"{OUT}\\S5_filter_ca.png",
          CA_STEPS,
          "多出加速度状态：加速段可直接\n读出 a，匀速段 a 回落到 0，\n即退化为 CV")
 
-print("生成完成：S1_overall / S2_timing / S3_loop / S4_filter_cv / S5_filter_ca")
+CLUSTER_STEPS = ["开始（第 k 圈）",
+                 "读本圈切片集合 {z_i} = {(R_i, θ_i)}（每 1° 一个）",
+                 "极坐标 → 直角坐标：x = R·cosθ, y = R·sinθ",
+                 "一次凝聚：邻域 eps = max(3σ_R, 1.3·R·Δθ)，Δθ = 1°",
+                 "二次凝聚：两簇最近点 d_min ≤ max(120 m, 4·R·Δθ)",
+                 "同方位判据：方位区间重叠、径向断开 ≥ 80 m → 判两船，不并",
+                 "跨度校验：合并后跨度 ≤ 360 m，否则判为两船不并",
+                 "簇内加权：w_i ∝ 1/σ_i^2，求等效中心 x_eq, y_eq",
+                 "噪声只按 √n 降；船体散布单独输出 L_hat / Δθ_cover",
+                 "碎片归并：方位差 ≤ 3.5° 且径向差 ≤ 70 m 再并一次",
+                 "输出一条等效量测 (R_eq, θ_eq, var) → 关联",
+                 "结束"]
+
+ASSOC_STEPS = ["开始（第 k 帧）",
+               "输入：等效量测集合 + 全部活航迹",
+               "航迹预测：x_pred = F·x，P_pred = F·P·F^T + Q",
+               "计算新息协方差 S = H·P_pred·H^T + R_eq",
+               "波门筛选：d^2 = ν^T·S^-1·ν ≤ 9（临时航迹 16）",
+               "代价矩阵 → 全局最近邻贪心分配（1 对 1）",
+               "波门内多亮点合成：同船其余簇并入本次更新",
+               "EKF 更新：x = x_pred + K·ν，P 用 Joseph 形式",
+               "状态机：起批 3/4、维持、外推 4 帧、删除、合并",
+               "输出航迹（位置 / 航速 / 航向）→ 下一帧",
+               "结束"]
+
+ref_flow(f"{OUT}\\S6_cluster.png",
+         "图 6  点迹凝聚与融合流程",
+         "一圈按 1° 切片、一个方位一条船只给一个距离；圈内把同船多片并成一条",
+         "CLUSTER",
+         CLUSTER_STEPS,
+         "判据全部随距离缩放：\n相邻切片间距 = R·Δθ，\n远距必须放大邻域；\n同方位两个距离只能是两条船")
+
+ref_flow(f"{OUT}\\S7_assoc.png",
+         "图 7  航迹关联与管理流程",
+         "关联（波门 + 分配 + 多亮点合成）与航迹管理（状态机）在同一帧内完成",
+         "ASSOC",
+         ASSOC_STEPS,
+         "管理只在帧末动状态：\n起批要连续 3/4 帧命中，\n漏检只外推、连续 4 帧才删，\n贴太近的重复航迹按老航迹保留")
+
+print("生成完成：S1_overall / S2_timing / S3_loop / S4_filter_cv / S5_filter_ca / S6_cluster / S7_assoc")

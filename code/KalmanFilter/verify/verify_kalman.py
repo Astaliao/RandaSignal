@@ -13,6 +13,13 @@ kalman_sim_2D.py 的正确性验证脚本（自证，不靠"图看着像"）
     python verify_kalman.py
     全部 PASS 才算"仿真正确"；FAIL 行会写清是哪一层、差多少。
 """
+
+# ---- 模块路径引导：让同包各子目录互相可 import，ROOT 由 paths.py 统一给出 ----
+import os as _os
+import sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+import paths
+ROOT = paths.ROOT
 import math
 import os
 import sys
@@ -21,6 +28,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import kalman_sim_2D as m
+import sim_gen as g          # 仿真量测生成在这一边（滤波器本身仍在 m）
 
 DT = 2.5
 SIG_R = 6.326          # 场景给定量测噪声（也是 R 标定应还原的值）
@@ -78,10 +86,10 @@ def main():
     print(f"  当前 Q：CV acc_std={q_cv:.5f} m/s^2, CA jerk_std={q_ca:.5f} m/s^3")
     print("=" * 96)
 
-    cv_data = m.simulate_target(N=300, dt=DT, xθ=1000.0, yθ=500.0,
+    cv_data = g.simulate_target(N=300, dt=DT, xθ=1000.0, yθ=500.0,
                                 vxθ=10.0, vyθ=-5.0, R_std=SIG_R,
                                 theta_std_deg=SIG_TH, seed=42)
-    ca_data = m.simulate_target_CA(N=600, dt=DT, xθ=-3000.0, yθ=2500.0,
+    ca_data = g.simulate_target_CA(N=600, dt=DT, xθ=-3000.0, yθ=2500.0,
                                    vxθ=6.0, vyθ=1.5, a=(0.02, 0.005),
                                    segments=(100, 160), R_std=SIG_R,
                                    theta_std_deg=SIG_TH, seed=7)
@@ -231,3 +239,4 @@ def main():
 
 if __name__ == "__main__":
     sys.exit(main())
+

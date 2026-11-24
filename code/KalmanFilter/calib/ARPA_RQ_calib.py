@@ -25,6 +25,13 @@
     tune_result.json（落地参数，直接抄进代码）
     matplotlib 诊断图（航迹对比 + NIS/白性扫描）
 """
+
+# ---- 模块路径引导：让同包各子目录互相可 import，ROOT 由 paths.py 统一给出 ----
+import os as _os
+import sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+import paths
+ROOT = paths.ROOT
 import argparse
 import csv
 import json
@@ -34,7 +41,7 @@ import os
 import numpy as np
 
 # 项目根目录：<root>\code\KalmanFilter\本文件，往上三级
-_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_ROOT = paths.ROOT
 
 
 # ============================================================
@@ -509,7 +516,7 @@ def demo_datasets():
     这样"标定用的数据"和"仿真报告用的数据"是同一份，Q 标完能逐帧对得上。
     """
     try:
-        from kalman_sim_2D import simulate_target, simulate_target_CA
+        from sim_gen import simulate_target, simulate_target_CA
     except Exception as e:
         raise SystemExit(f"无法 import kalman_sim_2D.py（应与本脚本同目录）：{e}")
 
@@ -859,8 +866,7 @@ def main():
                     choices=["cv", "ca", "both"],
                     help="both = cv+ca（默认）")
     # 相对路径统一按"项目根"解析，这样从任意目录跑都能落到同一处
-    ap.add_argument("--out", default=os.path.join(_ROOT, "code", "KalmanFilter",
-                                                  "tune_result.json"),
+    ap.add_argument("--out", default=paths.TUNE_JSON,
                     help="标定结果 json（kalman_sim_2D.py 会读这一份）")
     ap.add_argument("--outdir", default=os.path.join(_ROOT, "doc", "res", "rq_check"),
                     help="诊断图与逐帧结果输出目录")
@@ -1185,3 +1191,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
