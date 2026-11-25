@@ -15,7 +15,7 @@ code/
     eval/            filter_cv_ca.py（CV/CA 复核与判决）
     run/             online_track.py（逐束在线）、run_real.py（融合与航迹管理实现）、sim_via_api / flow_trace / sim_length（自检与仿真）
     verify/          verify_kalman.py（15 条判据自证）
-    config/          标定结果：tune_result.json / tune_result_sim.json / tune_result_real.json
+    config/          标定结果：tune_result.json（报告口径）/ tune_result_flow.json（束表标定）/ tune_result_real.json（真机）
   make_scheme_figs.py  画 S1~S7 流程图
 doc/
   报告/              本报告 md + pdf
@@ -55,7 +55,7 @@ python code\KalmanFilter\run\flow_trace.py --all               # 采集 → 标�
 | 步骤 | 脚本 | 产物 |
 |---|---|---|
 | ① | `run/online_track.py --sim 240 --save-only` | `doc/res/sim_data/beams_sim.csv`（288000 束 / 240 圈） |
-| ② | `calib/rq_from_beams.py` | `config/tune_result_sim.json` |
+| ② | `calib/rq_from_beams.py` | `config/tune_result_flow.json` |
 | ③ | `run/online_track.py --beams` | `doc/res/sim_data/online_tracks.csv` |
 | ④ | `eval/filter_cv_ca.py` | `doc/res/filter_sim/`（三图 + `metrics.csv`） |
 
@@ -166,7 +166,7 @@ rec = lt.frame(az, r, w)    # 攒满一圈才返回，其余 None
 
 标定、融合、跟踪都在本方案内部完成，对外接口里不出现 `calibrate()`。需要当场用新标定的 σ 时传 `LiveTracker(..., sigma_json=那份json)`（只覆盖 σ，Q 由 `KF_TUNE_JSON` 在启动前指定）。收尾 `lt.close()` 会把航迹表写盘。
 
-仿真走的是同一对函数：`python code\KalmanFilter\run\sim_via_api.py --sweeps 240`（造束→`BeamStore`→`LiveTracker`，再与逐束链路对账；240 圈 0 差异、949 行航迹逐行相同）。
+仿真走的是同一对函数：`python code\KalmanFilter\run\sim_via_api.py --sweeps 240`（造束→`BeamStore`→`LiveTracker`，再与逐束链路对账；60 圈 0 差异、228 行航迹逐行相同）。
 
 ## 真机一条链：`io/kf_api.py` 两个函数
 
@@ -238,7 +238,7 @@ verify_kalman.py ── sim_gen.py / kalman_sim_2D.py
 | `code/KalmanFilter/eval/filter_cv_ca.py` | 同一份航迹表上 CV/CA 对比与模型判决 |
 | `code/KalmanFilter/verify/verify_kalman.py` | CV/CA 15 条判据自证 |
 | `code/KalmanFilter/config/tune_result.json` | 造数用的 σ_R、σ_θ、Q |
-| `code/KalmanFilter/config/tune_result_sim.json` | 本轮从束表标定出来的结果 |
+| `code/KalmanFilter/config/tune_result_flow.json` | 束表标定的结果（`flow_trace` 自检与分步跑共用，随束表变） |
 | `code/KalmanFilter/config/tune_result_real.json` | 真实数据标定结果 |
 | `code/make_scheme_figs.py` | 七张流程图（`doc/res/scheme/`） |
 | `doc/报告/Kalman跟踪滤波方案与仿真报告.md/.pdf` | 报告源文件与成品 |
@@ -246,7 +246,7 @@ verify_kalman.py ── sim_gen.py / kalman_sim_2D.py
 | `doc/res/filter_sim/` | 航迹表上的 CV/CA 三图与 `metrics.csv` |
 | `doc/res/cv_check/`、`doc/res/ca_check/` | CV/CA 单目标四张图 + 逐圈 CSV |
 | `doc/res/arpa_check/` | 早期四级凝聚全链路四张图 + `frame_arpa.csv`（归档对照） |
-| `doc/res/real_filter/`、`doc/res/rq_real/` | 真实数据复核三图与 R/Q 扫描（`--beams`/`--track` 产出） |
+| `doc/res/real_filter/`、`doc/res/rq_real/` | 真实数据复核三图与 R/Q 扫描（`online_track.py --beams` / `filter_cv_ca.py --csv` 产出） |
 | `doc/res/scheme/`、`doc/res/参考图/` | 流程图、版式参照图 |
 
 ## 真实数据：两种形态，一个入口
@@ -254,7 +254,7 @@ verify_kalman.py ── sim_gen.py / kalman_sim_2D.py
 | 输入 | 一行是什么 | 必需列 | 走哪条 |
 |---|---|---|---|
 | 束表 | 一个方位束上的回波 | `t`/`k`、`az`、`r`；可选 `n`、`len_m`、`beam_m`、`obj_id` | `--beams` → 回放 + 标定 + 复核 |
-| 航迹表 | 一艘船在一圈里的一条中心量测（融合已完成） | `k`/`t`、`az`、`r`；可选 `obj_id`、`az_m`/`r_m`、`status` | `--track` → 标定 + 复核 |
+| 航迹表 | 一艘船在一圈里的一条中心量测（融合已完成） | `k`/`t`、`az`、`r`；可选 `obj_id`、`az_m`/`r_m`、`status` | `real_calib.py --csv` 标定 + `filter_cv_ca.py --csv` 复核 |
 
 顺序固定：束 → 攒满一圈 → 圈内融合 → 关联 → EKF → 航迹管理；卡尔曼只吃融合后的中心量测，不碰切片。
 
@@ -265,8 +265,8 @@ verify_kalman.py ── sim_gen.py / kalman_sim_2D.py
 | `run/run_real.py` 的 `__main__` / `main()` / `run_chain()` / `make_figs()` / `--selftest` | 第二套"整表进"的批处理入口和出图 | `run/online_track.py --beams` |
 | `fuse/fuse_tracks.py`、`verify/verify_arpa.py`（整个 `fuse/` 目录） | 四级凝聚批处理入口、19 条判据 | `run_real.merge_sweep` + `Chain`；15 条自证在 `verify_kalman.py` |
 | `paths.py` 里的 `fuse` 路径 | 已删目录 | — |
-| `doc/res/sim_data/` 的 `sim_plots.csv`、`sim_tracks.csv`、`frames_sim.csv`、`frames_real.csv`、`online_tracks_real.csv`、`real_tracks.csv` | 旧"帧=一圈"那版的中间表 | 现在只留 `beams_sim.csv`、`online_tracks.csv` |
-| `doc/res/filter_online/`、`doc/res/rq_online/`、`doc/res/real_demo/`（整个目录） | 旧"帧=一圈"那版的图、中间表和示例表 | 复核图看 `doc/res/filter_sim/`；没数据就直接传 `--beams` / `--track` |
+| `doc/res/sim_data/` 的 `sim_plots.csv`、`sim_tracks.csv`、`frames_sim.csv`、`frames_real.csv`、`online_tracks_real.csv`、`real_tracks.csv` | 旧"帧=一圈"那版的中间表 | 现在只留 `beams_flow.csv`、`tracks_flow.csv` |
+| `doc/res/filter_online/`、`doc/res/rq_online/`、`doc/res/real_demo/`（整个目录） | 旧"帧=一圈"那版的图、中间表和示例表 | 复核图看 `doc/res/filter_sim/`；没数据就直接传 `--beams` 或 `--csv` |
 | `run/run_all.py` | 一键四步聚合入口（造数→标定→回放→复核） | `online_track.py` + `rq_from_beams.py` + `filter_cv_ca.py` 分步跑 |
 | `run/real_session.py` | 旧"真机三步"模板（collect/calibrate/track） | `io/kf_api.py` 的 `BeamStore`/`LiveTracker` + `flow_trace.py` |
 | `real_calib.py` / `filter_cv_ca.py` 的 `--make-sample` | 无输入时自动造示例轨迹 | 两个脚本现在都要求显式 `--csv` |

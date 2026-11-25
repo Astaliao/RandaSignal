@@ -354,7 +354,7 @@ $\mathrm{span}$ 是**各段中心之间的跨度**（$\max r_i-\min r_i$），�
 | 表 | 一行是什么 | 必需列 | 入口 |
 |---|---|---|---|
 | 束表 | 一个方位束上的一个回波 | `k`/`t`、`az`、`r`；可选 `n`、`w_m`、`len_m`、`beam_m`、`obj_id` | `online_track.py --beams 束表.csv` → 回放（默认 CA） |
-| 航迹表 | 一艘船在一圈里的一条中心量测（融合已完成） | `k`/`t`、`az`、`r`；可选 `obj_id`、`az_m`/`r_m`、`status` | `filter_cv_ca.py --track` → 标定 + 复核 |
+| 航迹表 | 一艘船在一圈里的一条中心量测（融合已完成） | `k`/`t`、`az`、`r`；可选 `obj_id`、`az_m`/`r_m`、`status` | `filter_cv_ca.py --csv` → 复核（标定走 `real_calib.py --csv`） |
 
 **CV / CA 哪个对，不看误差大小，看新息能不能被噪声假设解释**。四条判据都不需要真值：
 
@@ -384,7 +384,7 @@ $\mathrm{span}$ 是**各段中心之间的跨度**（$\max r_i-\min r_i$），�
 python code\KalmanFilter\run\online_track.py --sim 240 --save-only doc\res\sim_data\beams_sim.csv
 python code\KalmanFilter\calib\rq_from_beams.py --beams doc\res\sim_data\beams_sim.csv
 python code\KalmanFilter\run\online_track.py --beams doc\res\sim_data\beams_sim.csv --tracks-out doc\res\sim_data\online_tracks.csv
-python code\KalmanFilter\eval\filter_cv_ca.py --track doc\res\sim_data\online_tracks.csv
+python code\KalmanFilter\eval\filter_cv_ca.py --csv doc\res\sim_data\online_tracks.csv --sigma-json code\KalmanFilter\config\tune_result_flow.json
 python code\KalmanFilter\run\sim_via_api.py --sweeps 60        # 换成两个对外函数再跑一遍并对账
 ```
 
@@ -504,7 +504,7 @@ python code\KalmanFilter\run\flow_trace.py --track                      # 逐帧
 | ④e | `run/flow_trace.py` | 一条链看流程：采集存盘 → 标定 → 逐圈跟踪，逐圈打印"回波→融合→航迹→EKF 更新次数" | `beams_flow.csv`、`tracks_flow.csv`、`tune_result_flow.json` |
 | ④f | `run/sim_length.py` | 换船长仿真：按给定 L 重建场景，比 `L_rad` 与该方位真实径向跨度，再跑跟踪 | 无（临时文件自删） |
 | ⑤ | `run/online_track.py` | **主链**：`SweepTracker.push(束)` 攒满一圈 → 融合 + 关联 + 管理；默认 CA（`--model cv` 对照）；`--save-only` 造数落盘 | 束表、航迹表 |
-| ⑥ | `calib/rq_from_beams.py` | 从束表标定：圈内融合 → 融合中心等效方差给 $\sigma$ → 扫 Q | `tune_result_sim.json` |
+| ⑥ | `calib/rq_from_beams.py` | 从束表标定：圈内融合 → 融合中心等效方差给 $\sigma$ → 扫 Q | `tune_result_flow.json` |
 | ⑦ | `eval/filter_cv_ca.py` | 同一份航迹表上 CV/CA 各跑一遍，按 NIS、$|\rho_1|$、RMS 判模型 | 三图 + `metrics.csv` |
 | ⑧ | `verify/verify_kalman.py` | CV/CA 单模型 15 条判据自证 | 控制台 15/15 PASS |
 | ⑨ | `calib/real_calib.py` | 从"一圈一条"的航迹表标定 R/Q（趋势残差 + 扫 Q） | `tune_result_real.json`、`res/rq_real/*` |
@@ -658,7 +658,7 @@ python code\KalmanFilter\verify\verify_kalman.py                # ⑧ 15 条自�
 | `code/KalmanFilter/run/flow_trace.py` | 采集存盘 → 标定 → 逐帧跟踪一条链自检，逐圈打印"回波→融合→航迹→EKF 更新次数" | 是，对应 1.10.4 |
 | `code/KalmanFilter/run/sim_length.py` | 换船长仿真与尺寸核对（`L_rad` vs 该方位真实径向跨度） | 是，对应附录 B.6 |
 | `code/KalmanFilter/config/tune_result.json` | 造数口径的 R/Q（σ_R=6.33 m、σ_θ=1.0°、Q 0.158 / 0.002） | 否，由 ① 生成 |
-| `code/KalmanFilter/config/tune_result_sim.json` | 本轮从束表标定出来的结果（σ_R=5.35 m、σ_θ=0.82°） | 是，重跑 ⑥ 覆盖 |
+| `code/KalmanFilter/config/tune_result_flow.json` | 束表标定的结果（`flow_trace` 自检与分步跑共用，σ 与 Q 随束表变；当前为 30 圈自检值） | 是，重跑 ⑥ 覆盖 |
 | `code/KalmanFilter/config/tune_result_real.json` | 真实数据标定结果 | 是，换真实数据重跑 |
 | `code/make_scheme_figs.py` | 画 S1~S7 七张流程图 | 是，改流程才重画 |
 | `doc/报告/Kalman跟踪滤波方案与仿真报告.md` / `.pdf` | 本报告源文件与成品 | 是 |
@@ -668,8 +668,8 @@ python code\KalmanFilter\verify\verify_kalman.py                # ⑧ 15 条自�
 | `doc/res/filter_sim/` | 融合后轨迹上的 CV/CA 三图与 `metrics.csv` | 是，重跑 ⑤ 覆盖 |
 | `doc/res/scheme/` | S1~S7 流程图 | 是，重跑 `make_scheme_figs.py` 覆盖 |
 | `doc/res/rq_check/` | 标定过程的曲线与航迹 CSV（存档，报告不引用） | 否 |
-| `doc/res/rq_real/` | 航迹表标定的两张 Q 扫描图 | 是，重跑 `--track` 覆盖 |
-| `doc/res/real_filter/` | 航迹表 CV/CA 对比三图与 `metrics.csv` | 是，重跑 `--track` 覆盖 |
+| `doc/res/rq_real/` | 航迹表标定的两张 Q 扫描图 | 是，重跑 `real_calib.py --csv` 覆盖 |
+| `doc/res/real_filter/` | 航迹表 CV/CA 对比三图与 `metrics.csv` | 是，重跑 `filter_cv_ca.py --csv` 覆盖 |
 | `doc/res/参考图/`（`极坐标转直角坐标.png`、`ARPA系统组成图.png`、`Kalman算法流程图.png` 及 `.posf` 源文件） | 坐标系示意、系统组成图、流程图版式参照 | 否 |
 | `doc/卡尔曼滤波_阿帕.md`、`doc/ARPA技术方案.md` | 早期草稿，内容已并入本报告 | 否 |
 | `doc/参考资料/`（需求 docx + 两篇参考 PDF） | 需求与参考文献 | 否 |
@@ -773,11 +773,13 @@ python code\KalmanFilter\run\flow_trace.py --track
 
 ```text
 [采集] 36000 束 / 516 回波（带段宽 460）→ 只写了 CSV，没进算法
-[标定] σ_R=4.546 m  σ_θ=0.689 deg  CV acc=0.0134  CA jerk=0.0020
+[标定] σ_R≈3.3~4.5 m  σ_θ≈0.48~0.69 deg  CV acc 常贴下界后回退 0.158  CA jerk=0.0020
 [跟踪] 圈 012: 回波 17 → 融合 6 → 航迹 4（确认 4）→ EKF 更新 4 次（累计 40）
 共 29 圈、融合 159 条量测、滤波更新累计 98 次
-✓ 滤波算法确实被执行（每圈都有 Trk.correct → KalmanFilter2D.update）
+✓ 滤波算法确实被执行（每圈都有 Trk.correct → KalmanFilter2D/CA.update）
 ```
+
+说明：30 圈束表样本偏少，σ 与 Q 每次造束都会小幅浮动（重跑 `--collect-only` 后 `--calibrate`，数值会变），看的是链路是否走通、结构对不对，不是具体数值；要稳定的标定值用 ≥200 圈的束表。
 
 读法：`圈 k` 行里 `EKF 更新` 大于 0，就说明这一圈的量测真的进了 `Trk.correct → KalmanFilter2D.update`；一直为 0 才需要查量测或关联。采集那一步只打印存盘统计，正说明它没进算法——这就是分工边界。
 

@@ -9,7 +9,7 @@
      Q 走"NIS 贴 2 + 残差白"的扫描（real_calib.scan），最后写 json。
 
 用法：
-  python code\\KalmanFilter\\calib\\rq_from_beams.py --beams doc\\res\\sim_data\\beams_sim.csv --json code\\KalmanFilter\\config\\tune_result_sim.json
+  python code\\KalmanFilter\\calib\\rq_from_beams.py --beams doc\\res\\sim_data\\beams_flow.csv --json code\\KalmanFilter\\config\\tune_result_flow.json
 """
 
 # ---- 模块路径引导 ----
@@ -151,7 +151,7 @@ def slice_stats(path, dt=2.5):
 def calibrate(beams, out_json=None, dt=fs.DT, az_beam=fs.AZ_BEAM,
               min_range=800.0, scan=True):
     """束表 → R/Q：写 json 并返回结果 dict（命令行与 radar_feed.calibrate 共用）"""
-    out_json = out_json or os.path.join(paths.CONFIG, "tune_result_sim.json")
+    out_json = out_json or os.path.join(paths.CONFIG, "tune_result_flow.json")
     if not os.path.exists(beams):
         print(f"找不到束表：{beams}")
         return None
@@ -215,7 +215,7 @@ def calibrate(beams, out_json=None, dt=fs.DT, az_beam=fs.AZ_BEAM,
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--beams", required=True, help="束表 CSV（k,n,t,az,r,...）")
-    p.add_argument("--json", default=os.path.join(paths.CONFIG, "tune_result_sim.json"),
+    p.add_argument("--json", default=os.path.join(paths.CONFIG, "tune_result_flow.json"),
                    help="标定结果写到这里")
     p.add_argument("--dt", type=float, default=fs.DT)
     p.add_argument("--az-beam", type=float, default=fs.AZ_BEAM)
