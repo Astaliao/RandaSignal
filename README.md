@@ -10,19 +10,27 @@ code/
     paths.py         统一路径与 import 引导（ROOT、config、res 都从这里给）
     core/            kalman_sim_2D.py（滤波器算法）、arpa_pipeline.py（场景与融合库）
     sim/             sim_gen.py（单目标 CV/CA 基线、自证用真值）
-    io/              frame_stream.py（逐束数据流）、realio.py（表解析与统计）
+    io/              frame_stream.py（逐束数据流）、radar_feed.py（真机攒圈）、kf_api.py（束级接口）、track_api.py（整圈接口）、realio.py（表解析与统计）
     calib/           rq_from_beams.py（从束表标定）、real_calib.py（从航迹表标定）、ARPA_RQ_calib.py（仿真口径）
     eval/            filter_cv_ca.py（CV/CA 复核与判决）
-    run/             online_track.py（逐束在线）、run_real.py（融合与航迹管理实现）、sim_via_api / flow_trace / sim_length（自检与仿真）
+    run/             online_track.py（逐束在线）、run_real.py（融合与航迹管理实现）、sim_via_api / flow_trace（自检与对账）、plot_targets_api*（TrackAPI 出图）
     verify/          verify_kalman.py（15 条判据自证）
     config/          标定结果：tune_result.json（报告口径）/ tune_result_flow.json（束表标定）/ tune_result_real.json（真机）
   make_scheme_figs.py  画 S1~S7 流程图
 doc/
   报告/              本报告 md + pdf
   参考资料/          需求 docx + 两篇参考 PDF
-  卡尔曼滤波_阿帕.md、ARPA技术方案.md   早期草稿（内容已并入报告）
   res/               生成物，按用途分子目录
 ```
+
+显控（C++/Qt 6，独立目录，不在本仓内）：`E:\lqy\study\radar_display_cpp`，
+只读本仓 `io/track_api.py` 每圈回的 pkt（JSONL 回放）；用法见该目录 `README.md`。
+
+## 显控接口：一圈一帧
+
+- 唯一对外接口：`io/track_api.py` 的 `TrackAPI.frame(sweep)`，一圈切片 `[(r,az,w),…]` 进，回一包 `pkt`（`plots / meas / tracks[id,status,x,y,kn,cog,ax,ay,hits,miss,age,hist] / stats / window`）。
+- 仿真出图：`run/plot_targets_api*.py`；给 C++ 显控：`study\radar_display_cpp\tools\export_pkt.py`（一行一圈写 `data\pkt_sim.jsonl`）。
+- 真机上线：`RadarFeed.push(az,r,w)` 攒满一圈 → 同一个 `TrackAPI.frame()` → pkt 落文件或走 TCP，显控不用改。
 
 ## 一条链路：仿真按真机节拍走
 
@@ -225,11 +233,13 @@ verify_kalman.py ── sim_gen.py / kalman_sim_2D.py
 | `code/KalmanFilter/sim/sim_gen.py` | 单目标 CV/CA 基线（3.1/3.2 的图），也是 15 条自证的真值/量测来源 |
 | `code/KalmanFilter/io/frame_stream.py` | 逐束数据流：`BeamSim` 每束现算、`read_beams` 边读边 yield、`BeamRecorder` 落盘 |
 | `code/KalmanFilter/io/realio.py` | 表解析与统计：按目标分组、断档切段、NIS |
-| `code/KalmanFilter/io/kf_api.py` | **对外只两个函数**：`BeamStore.frame` 存数据、`LiveTracker.frame` 逐帧处理（默认 CA） |
+| `code/KalmanFilter/io/kf_api.py` | 束级对外接口：`BeamStore.frame` 存数据、`LiveTracker.frame` 逐帧处理（默认 CA） |
+| `code/KalmanFilter/io/track_api.py` | 整圈对外接口：`TrackAPI.frame(sweep)` 一圈切片进、画图包出（供显控画航迹） |
 | `code/KalmanFilter/io/radar_feed.py` | 攒圈与落盘底层：`RadarFeed.push`、`calibrate()` |
-| `code/KalmanFilter/run/sim_via_api.py` | 仿真走两个对外函数，并与官方逐束链路对账 |
+| `code/KalmanFilter/run/sim_via_api.py` | 仿真走束级接口，并与官方逐束链路对账 |
 | `code/KalmanFilter/run/flow_trace.py` | 采集→标定→逐帧跟踪自检，逐圈打印 EKF 更新次数 |
-| `code/KalmanFilter/run/sim_length.py` | 换船长仿真与尺寸核对 |
+| `code/KalmanFilter/run/plot_targets_api.py` | 仿真走 `TrackAPI` 出 6 张目标图（`render()` 可复用） |
+| `code/KalmanFilter/run/plot_targets_api_calib.py` | 造束 → 标 R/Q → 新进程 → `TrackAPI` → 6 图（`--step collect/calibrate/track`） |
 | `code/KalmanFilter/run/run_real.py` | 融合与航迹管理库（无 CLI）：`merge_sweep` / `detect_real` / `Trk` / `Chain` |
 | `code/KalmanFilter/run/online_track.py` | 逐束在线与造数：`SweepTracker.push(束)`；`--model ca/cv`（默认 ca）；`--save-only` 造数落盘 |
 | `code/KalmanFilter/calib/rq_from_beams.py` | 从束表标定 R/Q：圈内融合 → 融合中心等效方差给 σ → 扫 Q |
@@ -272,3 +282,27 @@ verify_kalman.py ── sim_gen.py / kalman_sim_2D.py
 | `real_calib.py` / `filter_cv_ca.py` 的 `--make-sample` | 无输入时自动造示例轨迹 | 两个脚本现在都要求显式 `--csv` |
 
 `core/arpa_pipeline.py` 里四级全链路的 `run()` / `plot_all()` 仍保留，因为报告 3.3 节的数字和图出自它（产物在 `doc/res/arpa_check/`），但它不参与任何主链步骤。
+
+## 归档说明
+
+一份归档包含三块，缺一块都不完整：
+
+| 块 | 位置 | 内容 |
+|---|---|---|
+| 文档 | `doc/` | 报告 md + pdf（正式版）、`ARPA算法全解.md`、`参考资料/`（需求 docx + 两篇参考 PDF） |
+| 算法 | `code/KalmanFilter/` | core / sim / io / calib / eval / run / verify / config；`make_scheme_figs.py` 出 S1~S7 |
+| 显控 | `E:\lqy\study\radar_display_cpp` | Qt 6 C++ PPI（CMake + VS2022 编译，读每圈 pkt JSONL）；工程内 `README.md` 有构建与真机接法 |
+
+环境：Python 3.12（numpy、matplotlib；无 scipy 依赖）、Qt 6.5.3 MSVC2019_64、VS 2022 + CMake ≥ 3.21。
+
+归档后最小验证（三条，任一失败说明环境不全）：
+
+```text
+python code\KalmanFilter\run\online_track.py --sim 20      # 造束 + 逐帧跟踪，控制台逐圈打印
+python code\KalmanFilter\run\flow_trace.py --all           # 采集→标定→跟踪一条链自检
+python -c "import sys;sys.path.insert(0,r'code\KalmanFilter\io');from track_api import TrackAPI;print('ok')"
+```
+
+显控验证（另开）：`python tools\export_pkt.py` → VS 里 F5；或直接跑已编译的 `build\Release\radar_display.exe`。
+
+归档时**不必带走**：`__pycache__/`、`build/`、`data\pkt_sim.jsonl`（4.8 MB，可由 `export_pkt.py` 重新生成）、`*.csv` 中间表；这些都在 `.gitignore` 里。

@@ -55,6 +55,7 @@ li { margin: 3px 0; }
       - [1.10.2 一条链，四步，仿真与真实同构](#1102-一条链四步仿真与真实同构)
       - [1.10.3 逐束在线与 R/Q 的来源](#1103-逐束在线与-rq-的来源)
       - [1.10.4 采集端接口与三步落地](#1104-采集端接口与三步落地)
+    - [1.11 航迹输出接口：一圈一帧（TrackAPI）](#111-航迹输出接口一圈一帧trackapi)
   - [二、仿真设置](#二仿真设置)
     - [2.1 代码清单与运行顺序](#21-代码清单与运行顺序)
   - [三、仿真结果](#三仿真结果)
@@ -63,9 +64,10 @@ li { margin: 3px 0; }
     - [3.3 全链路仿真：凝聚 + 关联 + 管理](#33-全链路仿真凝聚--关联--管理)
   - [四、结论](#四结论)
   - [附录 A　文件清单与作用](#附录-a文件清单与作用)
-  - [附录 B　对外接口：只有两个函数](#附录-b对外接口只有两个函数)
+  - [附录 B　对外接口：存数据 / 束级结果 / 整圈出图](#附录-b对外接口存数据--束级结果--整圈出图)
     - [B.1 存数据：`BeamStore.frame`](#b1-存数据beamstoreframe)
     - [B.2 喂一帧、出结果：`LiveTracker.frame`](#b2-喂一帧出结果livetrackerframe)
+    - [B.3 一圈一帧、出图：`TrackAPI.frame`](#b3-一圈一帧出图trackapiframe)
 
 </div>
 
@@ -419,7 +421,7 @@ python code\KalmanFilter\run\online_track.py --beams doc\res\sim_data\beams_sim.
 
 #### 1.10.4 采集端接口与三步落地
 
-真机接入不留手工步骤：采集端只调一个 `push`，圈号、攒圈、落盘、标定、回放都由现成链路做。对外接口在 `io/kf_api.py`（`BeamStore.frame` 存数据、`LiveTracker.frame` 一帧进一圈出，滤波默认 CA），底层是 `io/radar_feed.py` 的 `RadarFeed.push`。
+真机接入不留手工步骤：采集端只调一个 `push`，圈号、攒圈、落盘、标定、回放都由现成链路做。对外接口在 `io/kf_api.py`（`BeamStore.frame` 存数据、`LiveTracker.frame` 一帧进一圈出，滤波默认 CA），底层是 `io/radar_feed.py` 的 `RadarFeed.push`。若显控要画航迹线（而不只是当前点），用 1.11 的整圈接口 `TrackAPI.frame`。
 
 ```python
 import sys; sys.path.insert(0, r"code\KalmanFilter\io")
@@ -465,6 +467,93 @@ python code\KalmanFilter\run\flow_trace.py --track                      # 逐帧
 
 自检记录（`--demo --all`）：60 圈采集成 1180 束/圈，标定 $\sigma_R=5.38$ m、$\sigma_\theta=0.83^\circ$，回放跟踪 224 行航迹、确认 3 条，端到端跑通。
 
+### 1.11 航迹输出接口：一圈一帧（TrackAPI）
+
+1.10 的 `LiveTracker.frame` 是"一束进、一圈出"，回的是本圈快照：当前航迹的 `x/y/kn/cog`，**没有历史点、没有本圈切片**。显控拿到它只能画"这一刻的点和矢量"，画不出航迹线，也画不出"一圈几个切片合成一个量测"的过程图。而仿真侧那 6 张图之所以画得出来，是因为它走的是 `ap.run()` 的离线全历史（真值 + 每圈切片 + 航迹对象），与在线接口是两条路。
+
+为此新增第三个接口 `TrackAPI.frame(sweep)`：**一圈的全部切片作为一帧送进来**，返回一个可直接画图的包（切片、融合中心、航迹点、航迹全历史、建议绘图范围），内部不画图。仿真与真实数据调的是同一个方法，差别只有切片来源。
+
+| 谁 | 输入 | 输出 | 位置 |
+|---|---|---|---|
+| 显控 / 处理端 | 一圈切片 `[(r, az, w), ...]` | 画图包 `pkt` | `io/track_api.py` |
+| 仿真 | 仿真器按圈生成的切片 | 同一个 `pkt` | `run/plot_targets_api.py` |
+
+**内部链路与 1.8 / 1.9 完全同一份实现**（直接调 `run_real.Chain`，不复制不改写）：`detect_real`（`merge_sweep` 多段成簇 → `fuse_cluster` 每船一条量测）→ EKF 预测 → 马氏波门 $d^2 \le 9/16$ + 贪心 1 对 1 → Joseph 更新 → 起批（4 圈内 3 次命中）→ coasting 外推 → 重复合并。接口只是把入口改成"整圈"、把出口补全成"能画图的字段"。
+
+返回包字段：
+
+| 字段 | 内容 | 显控用途 |
+|---|---|---|
+| `type`, `unit` | 固定 `"arpa_track"`；位置 m / 速度 kn / 方位 deg（正北 0、顺时针） | 前端识别与单位换算 |
+| `k, t, dt` | 圈号、时刻（s）、圈周期（s） | 时间轴 |
+| `plots [{x,y,r,az}]` | 本圈切片 | 画红圈；`r < window.min_r`（200 m）按近距杂波滤掉 |
+| `meas [{x,y,r,az,n}]` | 本圈融合中心，$n$ = 该簇用了几片 | 画红叉 |
+| `tracks [{id,status,x,y,kn,cog,ax,ay,hits,miss,age,hist}]` | 在场航迹 | 航迹点 + ARPA 表（航速航向由滤波器状态给出；`ax,ay` 为 CA 状态里的加速度分量，m/s²，CV 模型恒为 0） |
+| `tracks[].hist [{k,x,y}]` | 该航迹全历史 | 画蓝色航迹线，显控不用自己攒 |
+| `stats {n_plot,n_meas,n_trk,n_conf}` | 本圈计数 | 状态栏 |
+| `window {xmin,xmax,ymin,ymax,min_r}` | 建议绘图范围（四周留 10%） | 自动缩放 |
+
+**仿真侧：R/Q 重新标定后走同一个接口**
+
+```
+python code\KalmanFilter\run\plot_targets_api_calib.py --step collect    # 造 60 圈束表
+python code\KalmanFilter\run\plot_targets_api_calib.py --step calibrate  # 标 σ、扫 Q
+$env:KF_TUNE_JSON = "E:\lqy\project\code\KalmanFilter\config\tune_result_api.json"
+python code\KalmanFilter\run\plot_targets_api_calib.py --step track      # 逐圈 frame → 6 图
+```
+
+第 3 步必须**新进程 + 先设环境变量**：Q 在 `import kalman_sim_2D` 时读成常量，同进程改不生效。
+
+本次实跑（60 圈标定、240 圈跟踪、seed=11）：
+
+| 项 | 值 |
+|---|---|
+| 标定 σ_R / σ_θ | **5.376 m / 0.831°**（标定前 6.326 / 0.996） |
+| 标定 Q | `acc_std=0.158`、`jerk_std=0.002`（扫描贴边界，按约定回退经验值） |
+| 接口调用 | 240 次（一圈一帧，无空转） |
+| EKF 更新 | **累计 1168 次**（每圈 3~5 次，即每圈都进了 `KalmanFilterCA.update`） |
+| 航迹 | 5/5 确认，每条 239 点 |
+
+| 目标 | 航迹号 | RMS | 最大偏差 |
+|---|---|---|---|
+| 大船 A | 04 | 15.1 m | 52.6 m |
+| 货船 B | 03 | 14.4 m | 55.1 m |
+| 渔船 C | 05 | 13.4 m | 34.4 m |
+| 快艇 D | 01 | 16.4 m | 61.0 m |
+| 固定标 E | 02 | 27.2 m | 103.3 m |
+
+σ 收紧后单圈合成误差同步下降：大船 A 20.1 → 16.2 m、固定标 E 32.9 → 28.1 m，说明标定值确实进入了链路，而不是"报告里换了个数"。
+
+![TrackAPI 出图：五个目标的一圈切片 → 融合中心 → 航迹点](../res/arpa_check/api_sim_calib/fig_targets_zoom.png)
+
+**真实数据怎么调**（显控侧，与仿真同一方法）：
+
+```python
+import sys; sys.path.insert(0, r"code\KalmanFilter\io")
+from track_api import TrackAPI
+
+api = TrackAPI(dt=2.5, model="ca",
+               tracks_out=r"doc\res\real_track\online_tracks.csv")
+while True:
+    segs = 雷达.read_sweep()   # 等一圈扫完：[(r, az, w), ...]
+    pkt = api.frame(segs)      # 圈号自增；空圈也要 frame([])
+    显控.画(pkt)               # pkt 可直接 json 发给前端
+```
+
+同时要落盘时，把同一圈切片先交给 `BeamStore.frame`（1.10 采集端），再交 `TrackAPI.frame`，两条互不影响。已有束表 CSV（一束一行）想直接跑一遍，按圈分组喂即可：`for k, g in 束表.groupby("k"): api.frame([(r, az, w), ...], k=k)`。
+
+**调用规约（真实数据尤其注意）**
+
+1. 这一圈**没有目标也要调** `frame([])`，否则 coasting 计步与删除逻辑断档。
+2. `k` 不传则自增；上游给圈号就显式传（整圈无回波时自增更稳）。
+3. `w`（本段径向宽度）能传就传：`merge_sweep` 用 $[r \pm w/2]$ 判径向重叠，缺省按 0 会偏保守。
+4. `tracks_out` 边跑边写盘（每圈 flush），程序异常也留得下航迹表。
+5. 真实数据没有真值，图上只画切片/融合中心/航迹；要算误差需另配 AIS/GPS 参考航迹。
+
+**与 `LiveTracker.frame` 的关系**：两者共用同一条 `Chain`，`TrackAPI` 只是"整圈入口 + 画图出口"。若显控只要航迹表、不做图形，`LiveTracker` 仍然够用；要做航迹线与过程图，用 `TrackAPI`。
+
+**已知边界**：`Chain.step` 的删除分支只覆盖 tentative、confirmed 两态，`coasting` 外推满 4 圈后不会删除（仿真"一直命中"从未触发，真实数据丢批后会留幽灵航迹），最小修法是在外推段补一条 `coasting` 的删除判据，属改算法，需评审后再动。
+
 ## 二、仿真设置
 
 两组仿真用同一套雷达参数、不同运动模型，分别验证 CV 与 CA：
@@ -502,7 +591,8 @@ python code\KalmanFilter\run\flow_trace.py --track                      # 逐帧
 | ④c | `io/kf_api.py` | **对外只两个函数**：`BeamStore.frame`（只存）、`LiveTracker.frame`（存+融合+跟踪，返回每圈结果），滤波**默认 CA**（`model="cv"` 可切） | 束表、航迹表 |
 | ④d | `run/sim_via_api.py` | 仿真也走这两个函数：造束→`BeamStore`→`LiveTracker`，并与逐束链路逐圈对账 | 默认临时文件，`--keep` 留束表/航迹表 |
 | ④e | `run/flow_trace.py` | 一条链看流程：采集存盘 → 标定 → 逐圈跟踪，逐圈打印"回波→融合→航迹→EKF 更新次数" | `beams_flow.csv`、`tracks_flow.csv`、`tune_result_flow.json` |
-| ④f | `run/sim_length.py` | 换船长仿真：按给定 L 重建场景，比 `L_rad` 与该方位真实径向跨度，再跑跟踪 | 无（临时文件自删） |
+| ④g | `io/track_api.py` | **整圈接口**：`TrackAPI.frame(sweep)` 一圈切片进、画图包出（含航迹全历史），供显控画航迹；内部走 `run_real.Chain` | 航迹表（可选） |
+| ④h | `run/plot_targets_api_calib.py` | 仿真一条龙/分步：造束 → R/Q 标定 → 新进程加载 → `TrackAPI` 逐圈 → 6 张图（`--step collect/calibrate/track`）；`run/plot_targets_api.py` 是不带标定的简化版 | `api_sim_calib/*.png`、`tune_result_api.json` |
 | ⑤ | `run/online_track.py` | **主链**：`SweepTracker.push(束)` 攒满一圈 → 融合 + 关联 + 管理；默认 CA（`--model cv` 对照）；`--save-only` 造数落盘 | 束表、航迹表 |
 | ⑥ | `calib/rq_from_beams.py` | 从束表标定：圈内融合 → 融合中心等效方差给 $\sigma$ → 扫 Q | `tune_result_flow.json` |
 | ⑦ | `eval/filter_cv_ca.py` | 同一份航迹表上 CV/CA 各跑一遍，按 NIS、$|\rho_1|$、RMS 判模型 | 三图 + `metrics.csv` |
@@ -527,6 +617,11 @@ python code\KalmanFilter\run\flow_trace.py --track                     # 真机�
 python code\KalmanFilter\calib\ARPA_RQ_calib.py                 # ① 改雷达参数后必跑
 python code\KalmanFilter\sim\sim_gen.py                         # ③ 单目标 CV/CA 基线与误差图
 python code\KalmanFilter\verify\verify_kalman.py                # ⑧ 15 条自证
+python code\KalmanFilter\run\plot_targets_api_calib.py --step collect      # 1.11 第 1 步：造 60 圈束表
+python code\KalmanFilter\run\plot_targets_api_calib.py --step calibrate    # 1.11 第 2 步：标 σ + 扫 Q
+$env:KF_TUNE_JSON = "E:\lqy\project\code\KalmanFilter\config\tune_result_api.json"
+python code\KalmanFilter\run\plot_targets_api_calib.py --step track        # 1.11 第 3 步：新进程加载标定值 → TrackAPI → 6 图
+python code\KalmanFilter\run\plot_targets_api.py                           # 不标定的简化版（用 config\tune_result.json）
 ```
 
 `core/kalman_sim_2D.py` 只提供滤波器，不造数据不出图；造数在 `io/frame_stream.py`，融合与航迹管理在 `run/run_real.py`（`online_track.py` 只是逐束外壳）。`run/run_real.py` 已删掉自带命令行（`--csv`/`--selftest`/`--no-plot`）与出图函数，现在是纯库，只暴露 `merge_sweep` / `detect_real` / `Trk` / `Chain` / `chain_args`；原来那套"整表进"的批处理改由 `online_track.py --beams` 承担，避免两套流程漂移。改完参数先跑 ⑧ 自证、再跑 ⑥ 标定、再回放 ⑤ 出图，最后重建本报告——报告里的数字都来自这些 CSV 或控制台输出。
@@ -633,8 +728,9 @@ python code\KalmanFilter\verify\verify_kalman.py                # ⑧ 15 条自�
 3. **滤波只是链路一环**。1.7~1.9 补上凝聚、关联、管理之后，链路才能闭环：切片 11.89 → 6.86 个/圈，航迹 5 条对 5 个目标，关联正确率 99.2%、串批 0 次，位置 RMS 17.91 m（对切片改善 70.0%）。正确性由 `verify/verify_kalman.py` 的 15 条判据支撑（19 条为四级链路的归档结论），不靠单条误差曲线。
 4. **大船必须按"扩展目标"处理，且距离要按船体中心传**。180 m 的船在 3 km 张角 3.4°、6 km 张角 1.7°，一圈被切成 2~4 个方位切片；按中心距离、圈内合成、圈间关联，把单切片 87.95 m 的误差压到航迹 18.67 m，320 m 并行误并率 0%。用最近点传则结构性偏掉 $\hat L/2$（6 km 上 90 m），R/Q 吸收不了。
 5. **参数是"工况相关"的**。波门 9/16、起批 3/4、删除 4 圈、凝聚 $\max(3\sigma_R,1.3R\Delta\theta)$、跨度 360 m 都按 1° 方位步进、2.5 s 一圈、6 km 量程、0.996° 方位噪声标定；换雷达必须按 $\sigma_\theta R$ 与 $R\Delta\theta$ 重算，不能直接搬。
-6. **默认模型是 CA，接口形状不变**。`Chain` / `LiveTracker` / `online_track` 默认 `model="ca"`，对外仍是 `BeamStore.frame` 与 `LiveTracker.frame` 两个函数；`--model cv` 保留作对照。仿真走同一对函数，`sim_via_api.py` 60 圈对账 0 差异、228 行航迹逐行一致。
+6. **默认模型是 CA，接口形状不变**。`Chain` / `LiveTracker` / `TrackAPI` / `online_track` 默认 `model="ca"`；束级对外是 `BeamStore.frame` 与 `LiveTracker.frame` 两个函数，整圈出图另加 `TrackAPI.frame`，三者共用同一条 `Chain`。`--model cv` 保留作对照。仿真走同一对函数，`sim_via_api.py` 60 圈对账 0 差异、228 行航迹逐行一致。
 7. **实测接入已经契约化，不用改算法**。上游只要给"方位、段中心距离、段宽"三列（一帧一个回波）：采集端调 `BeamStore.frame` 落盘，处理端调 `LiveTracker.frame` 出每圈结果；标定 R/Q、融合、关联、滤波都在本方案内部完成，对外不出现 `calibrate()`。先拿一段现场束表跑通格式，再上实时流；唯一必须与现场对齐的是 `--dt`（一圈几秒）、束宽 `--az-beam`，以及距离是否按"段中点"报。
+8. **要画航迹就换整圈接口 `TrackAPI.frame(sweep)`**。一圈切片一次进、画图包一次出（切片 / 融合中心 / 航迹点 / 航迹全历史 / 建议绘图范围），内部仍是 `Chain`，滤波环节一行没改。同一接口跑仿真：σ 标定到 5.376 m / 0.831°，240 圈全部命中、EKF 更新 1168 次、5 条航迹 5/5 确认，RMS 13.4~27.2 m。显控与仿真各调各的切片来源，出图口径一致，不必"跑仿真看一套、上真机再改一套"。
 
 ## 附录 A　文件清单与作用
 
@@ -654,12 +750,16 @@ python code\KalmanFilter\verify\verify_kalman.py                # ⑧ 15 条自�
 | `code/KalmanFilter/io/frame_stream.py` | 逐束数据流：`BeamSim` 每束现算（0.3°/2.5 s，按弦切船体记段宽/杂波）、`read_beams` 边读边 yield、`BeamRecorder` 落盘 | 否 |
 | `code/KalmanFilter/io/radar_feed.py` | 真机接口：`RadarFeed.push(az, r, w)` 攒圈落盘、方位回绕切圈；`calibrate()` 一键标定 | 否，接口稳定 |
 | `code/KalmanFilter/io/kf_api.py` | 对外两个函数：`BeamStore.frame` 只存数据、`LiveTracker.frame` 存+融合+跟踪并返回每圈结果；滤波默认 CA（`model="ca"`，可传 `"cv"`） | 否，接口稳定 |
+| `code/KalmanFilter/io/track_api.py` | 对外整圈接口 `TrackAPI.frame(sweep)`：一圈切片进、画图包出（plots / meas / tracks[].hist / window）；内部直接调 `run_real.Chain` | 否，接口稳定 |
+| `code/KalmanFilter/run/plot_targets_api.py` | 仿真走 `TrackAPI` 出 6 张图（`ap.run()` 只当雷达模拟器产生切片） | 是，对应 1.11 |
+| `code/KalmanFilter/run/plot_targets_api_calib.py` | 仿真一条龙/分步：造束 → R/Q 标定 → 新进程 → `TrackAPI` → 6 张图（`--step collect/calibrate/track`） | 是，对应 1.11 |
 | `code/KalmanFilter/run/sim_via_api.py` | 仿真走两个对外函数（`BeamStore` → `LiveTracker`），并与逐束链路逐圈、逐行对账 | 是，改接口后跑一遍 |
 | `code/KalmanFilter/run/flow_trace.py` | 采集存盘 → 标定 → 逐帧跟踪一条链自检，逐圈打印"回波→融合→航迹→EKF 更新次数" | 是，对应 1.10.4 |
-| `code/KalmanFilter/run/sim_length.py` | 换船长仿真与尺寸核对（`L_rad` vs 该方位真实径向跨度） | 是，对应附录 B.6 |
 | `code/KalmanFilter/config/tune_result.json` | 造数口径的 R/Q（σ_R=6.33 m、σ_θ=1.0°、Q 0.158 / 0.002） | 否，由 ① 生成 |
 | `code/KalmanFilter/config/tune_result_flow.json` | 束表标定的结果（`flow_trace` 自检与分步跑共用，σ 与 Q 随束表变；当前为 30 圈自检值） | 是，重跑 ⑥ 覆盖 |
 | `code/KalmanFilter/config/tune_result_real.json` | 真实数据标定结果 | 是，换真实数据重跑 |
+| `code/KalmanFilter/config/tune_result_api.json` | 仿真 `--step calibrate` 产出的 R/Q（`TrackAPI` 链路加载的那份） | 是，重跑 1.11 第 2 步覆盖 |
+| `doc/res/arpa_check/api_sim_calib/` | `TrackAPI` 链路的 6 张图（拼版 + 5 张单图），报告 1.11 节引用 | 是，重跑 `--step track` 覆盖 |
 | `code/make_scheme_figs.py` | 画 S1~S7 七张流程图 | 是，改流程才重画 |
 | `doc/报告/Kalman跟踪滤波方案与仿真报告.md` / `.pdf` | 本报告源文件与成品 | 是 |
 | `doc/res/cv_check/`、`doc/res/ca_check/` | CV/CA 四张图 + 逐帧 CSV（报告表格与 RMS 的算据） | 是，重跑 `sim/sim_gen.py` 覆盖 |
@@ -667,21 +767,20 @@ python code\KalmanFilter\verify\verify_kalman.py                # ⑧ 15 条自�
 | `doc/res/sim_data/` | 束表 `beams_flow.csv`、航迹表 `tracks_flow.csv`（`flow_trace.py` 产出），以及 `sim_via_api.py --keep` 留的 `beams_api.csv` / `tracks_api.csv` | 是，重跑对应脚本覆盖 |
 | `doc/res/filter_sim/` | 融合后轨迹上的 CV/CA 三图与 `metrics.csv` | 是，重跑 ⑤ 覆盖 |
 | `doc/res/scheme/` | S1~S7 流程图 | 是，重跑 `make_scheme_figs.py` 覆盖 |
-| `doc/res/rq_check/` | 标定过程的曲线与航迹 CSV（存档，报告不引用） | 否 |
 | `doc/res/rq_real/` | 航迹表标定的两张 Q 扫描图 | 是，重跑 `real_calib.py --csv` 覆盖 |
 | `doc/res/real_filter/` | 航迹表 CV/CA 对比三图与 `metrics.csv` | 是，重跑 `filter_cv_ca.py --csv` 覆盖 |
 | `doc/res/参考图/`（`极坐标转直角坐标.png`、`ARPA系统组成图.png`、`Kalman算法流程图.png` 及 `.posf` 源文件） | 坐标系示意、系统组成图、流程图版式参照 | 否 |
-| `doc/卡尔曼滤波_阿帕.md`、`doc/ARPA技术方案.md` | 早期草稿，内容已并入本报告 | 否 |
 | `doc/参考资料/`（需求 docx + 两篇参考 PDF） | 需求与参考文献 | 否 |
 
-## 附录 B　对外接口：只有两个函数
+## 附录 B　对外接口：存数据 / 束级结果 / 整圈出图
 
-对外只暴露两个方法，都在 `code/KalmanFilter/io/kf_api.py`：一个**存数据**，一个**把每帧交进来处理**。标定 R/Q、融合、关联、滤波、航迹管理全部在本方案内部完成
+对外暴露三个方法：一个**存数据**（`BeamStore.frame`），一个**把每束交进来处理**（`LiveTracker.frame`），一个**把整圈交进来出图**（`TrackAPI.frame`）。标定 R/Q、融合、关联、滤波、航迹管理全部在本方案内部完成。
 
 | 谁 | 调什么 | 频率 | 不做什么 |
 |---|---|---|---|
-| 采集端 | `BeamStore.frame(az, r, w)` | 每帧一次 | 不算圈号、不融合、不滤波、不标定 |
-| 处理端（本方案） | `LiveTracker.frame(az, r, w)` | 每帧一次，每圈返回一次结果 | — |
+| 采集端 | `BeamStore.frame(az, r, w)` | 每束一次 | 不算圈号、不融合、不滤波、不标定 |
+| 处理端（要航迹表） | `LiveTracker.frame(az, r, w)` | 每束一次，每圈返回一次结果 | — |
+| 显控（要画航迹） | `TrackAPI.frame(sweep)` | **每圈一次**（整圈切片一起给） | 不画图、不存盘、不管圈号 |
 
 ### B.1 存数据：`BeamStore.frame`
 
@@ -733,3 +832,34 @@ lt.close()                          # 收尾：写航迹表
 | `n_trk` / `n_conf` | 在场航迹数 / 已确认航迹数 |
 | `meas` | 本圈融合量测：`[{"x","y","R","th","n"}]` |
 | `tracks` | 航迹快照：`[{"id","status","x","y","kn","cog"}]` |
+
+### B.3 一圈一帧、出图：`TrackAPI.frame`
+
+`LiveTracker.frame` 不给历史和切片，画不出航迹线；要画 1.11 那种"切片 → 融合中心 → 航迹"的图，用 `TrackAPI`（`code\KalmanFilter\io\track_api.py`）。
+
+```python
+import sys; sys.path.insert(0, r"code\KalmanFilter\io")
+from track_api import TrackAPI
+
+api = TrackAPI(dt=2.5, model="ca",
+               tracks_out=r"doc\res\real_track\online_tracks.csv")
+
+for sweep in 雷达读一圈一帧():   # 一圈的全部切片
+    pkt = api.frame(sweep)      # 每圈都回，不返回 None
+    显控.画(pkt)                # 可直接 json.dumps 给前端
+api.close()                     # 收尾；航迹表已边跑边写
+```
+
+| 参数 | 含义 | 是否必须 |
+|---|---|---|
+| `sweep` | 这一圈的全部切片，元素为 `(r, az, w)`、`(r, az, w, obj)`、`(r, az)` 或 `{"r","az","w","obj"}` | 必须（空圈传 `[]`） |
+| `k` | 圈号，不传则自增 | 可选 |
+| `dt` / `model` | 圈周期 / 滤波模型（`ca` 默认，`cv` 可切） | 可选 |
+| `tracks_out` | 航迹表路径，边跑边写 | 可选 |
+| `quiet` | 默认 `True`，不把逐条 KF 日志刷到显控终端 | 可选 |
+| `min_r` | 定绘图范围时剔除的近距杂波半径，默认 200 m | 可选 |
+
+`pkt` 字段见 1.11 的表（顶层还带 `type="arpa_track"` 与 `unit`，整个 `pkt` 可直接 `json.dumps` 发给显控前端）；另外 `api.snapshot()` 可取上一帧包（显控定时刷新用），`api.close()` 返回末帧包。
+
+仿真也调这个方法：`run\plot_targets_api.py` 用 `ap.run()` 只当"雷达模拟器"（真值 + 每圈切片），跟踪全部走 `TrackAPI`，再把返回包画成 6 张图；`run\plot_targets_api_calib.py` 在此基础上加了 R/Q 标定的三步（`--step collect / calibrate / track`）。
+
