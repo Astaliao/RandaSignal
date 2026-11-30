@@ -1,0 +1,16 @@
+{
+  "sigma_r": 5.279,
+  "sigma_theta_deg": 0.8142,
+  "acc_std": 0.158,
+  "jerk_std": 0.002,
+  "bias_r": 0.0,
+  "bias_theta_deg": 0.0,
+  "source": "beams",
+  "beams_csv": "E:\\lqy\\project\\doc\\res\\sim_data\\beams_sim.csv",
+  "dt": 2.5,
+  "az_beam": 0.3,
+  "n_beam": 83,
+  "n_plot": 83,
+  "n_obj": 0,
+  "n_rec": 0
+}

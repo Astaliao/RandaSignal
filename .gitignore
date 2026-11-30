@@ -7,3 +7,11 @@ config/_tmp_*.json
 *.pdf
 *.zip
 *.7z
+*.txt
+
+# C 工程构建产物
+code/KalmanFilter/C/build/*
+code/KalmanFilter/C/.vs
+*.exe
+arpa_demo
+Makefile
