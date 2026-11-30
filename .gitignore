@@ -8,6 +8,7 @@ config/_tmp_*.json
 *.zip
 *.7z
 *.txt
+agent.md
 
 # C 工程构建产物
 code/KalmanFilter/C/build/*
