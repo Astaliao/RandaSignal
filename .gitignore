@@ -7,3 +7,4 @@ config/_tmp_*.json
 *.pdf
 *.zip
 *.7z
+agent.md
