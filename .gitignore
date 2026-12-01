@@ -16,3 +16,7 @@ code/KalmanFilter/C/.vs
 *.exe
 arpa_demo
 Makefile
+
+# 仅本地保留、不同步 GitHub 的目录
+/doc/
+/code/KalmanFilter/C/
